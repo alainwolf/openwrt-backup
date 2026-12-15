@@ -63,6 +63,15 @@ _my_name="$(basename "$0")"
 # Process ID of this running script
 _my_pid=$$
 
+# OpenPGP keyserver
+
+# If encryption is enabled and no keyserver is defined in the config file,
+# fall back to a default keyserver.
+if [ -n "${_PGP_ID:-}" ] && [ -z "${_PGP_KEYSERVER:-}" ]; then
+    _pgp_keyserver="hkps://keys.openpgp.org"
+fi
+
+
 # Rsync remote connection command
 _rsync_rsh="ssh -i ${_SSH_ID}"
 
@@ -167,6 +176,34 @@ _create_archive() {
         --directory=/ --one-file-system \
         --file "${_temp_dir}/${_ARCHIVE}.tar.gz" \
         $_BACKUP_DIRS $_files_list
+}
+
+_check_pgp_key() {
+
+    # Try to refresh the key from a keyserver
+    echo "Trying to refresh the key from a keyserver ..." | _log_info
+    if ! /usr/bin/gpg --keyserver "$_pgp_keyserver" --refresh-keys "$_PGP_ID"; then
+
+        echo "Failed to refresh the key!" | _log_error
+    fi
+
+    # Check if the PGP key is available
+    if ! /usr/bin/gpg --list-keys "$_PGP_ID" >/dev/null 2>&1; then
+        echo "PGP key '$_PGP_ID' not found!" | _log_error
+        kill -s ABRT "$_my_pid"
+    fi
+
+    # Check if the PGP key is valid
+    if ! /usr/bin/gpg --list-keys "$_PGP_ID" | grep -q 'pub'; then
+        echo "PGP key '$_PGP_ID' is invalid!" | _log_error
+        kill -s ABRT "$_my_pid"
+    fi
+
+    # Check if the PGP key is expired
+    if /usr/bin/gpg --list-keys "$_PGP_ID" | grep -q 'expired'; then
+        echo "PGP key '$_PGP_ID' is expired!" | _log_error
+        kill -s ABRT "$_my_pid"
+    fi
 }
 
 _encrypt_archive() {
@@ -279,6 +316,17 @@ if [ -n "$_HC_PING" ]; then
 
     # Report 'start' to healthchecks.io
     curl -fsS -m 10 --retry 5 -o /dev/null "https://hc-ping.com/${_HC_PING}/start"
+fi
+
+# If encryption is enabled, check for a usable OpenPGP key
+if [ -n "$_PGP_ID" ]; then
+        echo -n "Checking PGP key ... "
+        if _check_pgp_key; then
+            echo "ok."
+        else
+            echo "failed!"
+            kill -s ABRT "$_my_pid"
+        fi
 fi
 
 ( (
